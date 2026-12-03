@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { LuSearch, LuStar, LuMapPin, LuX, LuGlobe, LuPhone, LuExternalLink, LuChevronLeft, LuChevronRight, LuImageOff, LuTriangleAlert, LuRotateCcw, LuBedDouble, LuSearchX, LuLoaderCircle, LuInfo, LuHeart, LuLocateFixed, LuCalendarCheck, LuBuilding2 } from 'react-icons/lu';
+import { LuSearch, LuStar, LuMapPin, LuX, LuGlobe, LuPhone, LuExternalLink, LuChevronLeft, LuChevronRight, LuImageOff, LuTriangleAlert, LuRotateCcw, LuBedDouble, LuSearchX, LuLoaderCircle, LuInfo, LuHeart, LuLocateFixed, LuCalendarCheck, LuBuilding2, LuUsers, LuTag } from 'react-icons/lu';
 import { getHealth, searchHotels, getHotel } from './api.js';
+import { setPriceServer, loadStay, saveStay, nightsOf, stayKey, money, fetchPrices } from './prices.js';
 import { suggestCities, getPosition, geoPermission, reverseCity, nearbyCities } from './geo.js';
 
 const cx = (...a) => a.filter(Boolean).join(' ');
@@ -10,7 +11,7 @@ const fmtCount = n => new Intl.NumberFormat('en-GB').format(n);
 // ---- Saved hotels (stored only in this browser) ----
 const SAVED_KEY = 'stayscout-saved';
 const loadSaved = () => { try { const v = JSON.parse(localStorage.getItem(SAVED_KEY)); return Array.isArray(v) ? v : []; } catch { return []; } };
-const snapshot = h => ({ id: h.id, source: h.source, name: h.name, address: h.address, shortAddress: h.shortAddress, type: h.type, stars: h.stars ?? null, rating: h.rating ?? null, reviewCount: h.reviewCount ?? null, priceLevel: h.priceLevel ?? null, location: h.location, distanceKm: h.distanceKm ?? null, website: h.website || null, mapsUrl: h.mapsUrl || null, osmUrl: h.osmUrl || null, wikidataUrl: h.wikidataUrl || null, phone: h.phone || null, photos: (h.photos || []).slice(0, 4), photoCount: h.photoCount || (h.photos || []).length, savedAt: Date.now() });
+const snapshot = (h, city) => ({ id: h.id, city: h.city || city || null, source: h.source, name: h.name, address: h.address, shortAddress: h.shortAddress, type: h.type, stars: h.stars ?? null, rating: h.rating ?? null, reviewCount: h.reviewCount ?? null, priceLevel: h.priceLevel ?? null, location: h.location, distanceKm: h.distanceKm ?? null, website: h.website || null, mapsUrl: h.mapsUrl || null, osmUrl: h.osmUrl || null, wikidataUrl: h.wikidataUrl || null, phone: h.phone || null, photos: (h.photos || []).slice(0, 4), photoCount: h.photoCount || (h.photos || []).length, savedAt: Date.now() });
 
 // Where "Book" leads: the hotel's own website when we know it, otherwise a web search for booking options.
 export function bookingLink(h) {
@@ -36,17 +37,22 @@ export default function App() {
   const [geo, setGeo] = useState({ status: 'idle', error: null });
   const [chips, setChips] = useState(DESTINATIONS);
   const [chipsNearby, setChipsNearby] = useState(false);
+  const [stay, setStayRaw] = useState(loadStay);
+  const [prices, setPrices] = useState({});
+  const [priceErr, setPriceErr] = useState(null);
+  const priceRef = useRef({});
+  const setStay = s => { setStayRaw(s); saveStay(s); };
   const reqId = useRef(0);
   const shownRef = useRef(0);
   const lastRun = useRef(null);
 
-  useEffect(() => { getHealth().then(setHealth); }, []);
+  useEffect(() => { getHealth().then(h => { setPriceServer(h.server); setHealth(h); }); }, []);
   useEffect(() => { try { localStorage.setItem(SAVED_KEY, JSON.stringify(saved)); } catch { } }, [saved]);
   useEffect(() => { const f = () => setView(location.hash === '#saved' ? 'saved' : 'search'); addEventListener('hashchange', f); return () => removeEventListener('hashchange', f); }, []);
   const go = v => { history.replaceState(null, '', v === 'saved' ? '#saved' : location.pathname + location.search); setView(v); window.scrollTo({ top: 0 }); };
 
   const isSaved = id => saved.some(x => x.id === id);
-  const toggleSave = h => setSaved(list => list.some(x => x.id === h.id) ? list.filter(x => x.id !== h.id) : [snapshot(h), ...list]);
+  const toggleSave = h => setSaved(list => list.some(x => x.id === h.id) ? list.filter(x => x.id !== h.id) : [snapshot(h, query), ...list]);
 
   const run = useCallback(async (q, useDemo, point, keepView = false) => {
     q = q.trim(); if (q.length < 2) { setState(s => ({ ...s, status: 'error', error: { code: 'BAD_QUERY', message: 'Type at least 2 characters.' } })); return; }
@@ -116,12 +122,34 @@ export default function App() {
     if (sort === 'rating') a.sort((x, y) => ((y.rating ?? y.stars ?? -1) - (x.rating ?? x.stars ?? -1)));
     if (sort === 'reviews') a.sort((x, y) => (y.reviewCount ?? -1) - (x.reviewCount ?? -1));
     if (sort === 'distance') a.sort((x, y) => (x.distanceKm ?? 1e9) - (y.distanceKm ?? 1e9));
+    if (sort === 'price') { const k = stayKey(stay), p = h => prices[k + '|' + h.id]?.min ?? 1e12; a.sort((x, y) => p(x) - p(y)); }
     return a;
-  }, [state.hotels, sort]);
+  }, [state.hotels, sort, sort === 'price' && prices, stay]); // eslint-disable-line
+
+  // Prices for the hotels on screen (in batches of 12, per city), for the chosen dates and guests.
+  const visible = useMemo(() => view === 'saved' ? saved : (state.status === 'done' && state.mode !== 'demo' ? state.hotels : []), [view, saved, state.status, state.mode, state.hotels]);
+  useEffect(() => {
+    if (!health || priceErr?.code === 'PRICES_NOT_CONFIGURED') return;
+    const sk = stayKey(stay), groups = {};
+    for (const h of visible) {
+      if (h.id.startsWith('demo-') || !h.location || (sk + '|' + h.id) in priceRef.current) continue;
+      const c = h.city || query; if (c) (groups[c] ||= []).push(h);
+    }
+    for (const [city, hs] of Object.entries(groups)) for (let i = 0; i < hs.length; i += 12) {
+      const batch = hs.slice(i, i + 12);
+      batch.forEach(h => { priceRef.current[sk + '|' + h.id] = 'loading'; });
+      fetchPrices(batch, city, stay)
+        .then(r => { batch.forEach(h => { priceRef.current[sk + '|' + h.id] = r.results?.[h.id] ?? null; }); setPriceErr(null); },
+          e => { batch.forEach(h => { priceRef.current[sk + '|' + h.id] = null; }); setPriceErr(e); })
+        .finally(() => setPrices({ ...priceRef.current }));
+    }
+    setPrices({ ...priceRef.current });
+  }, [visible, stay, health]); // eslint-disable-line
+  const priceOf = h => prices[stayKey(stay) + '|' + h.id];
 
   const showingDemo = state.mode === 'demo';
   const pick = c => { setInput(c.name); run(c.name, demo, c.lat != null ? { lat: c.lat, lng: c.lng, name: c.name, label: c.region ? `${c.name}, ${c.region}` : c.name } : undefined); };
-  const cardProps = h => ({ h, onOpen: () => setOpen(h), saved: isSaved(h.id), onSave: () => toggleSave(h) });
+  const cardProps = h => ({ h, onOpen: () => setOpen(h), saved: isSaved(h.id), onSave: () => toggleSave(h), price: priceOf(h), currency: stay.currency, nights: nightsOf(stay) });
 
   return (
     <div className="min-h-screen flex flex-col">
@@ -158,6 +186,8 @@ export default function App() {
       </header>
 
       <main className="flex-1 max-w-6xl w-full mx-auto px-4 sm:px-6 py-8">
+        {!showingDemo && <StayBar stay={stay} setStay={setStay} />}
+        {priceErr && !showingDemo && <p role="status" className="-mt-3 mb-5 text-[13px] text-ink-500 flex items-center gap-1.5"><LuInfo className="size-4" />{priceErr.code === 'PRICES_NOT_CONFIGURED' ? 'Live prices are not switched on for this copy of the site.' : priceErr.code === 'PRICES_QUOTA' ? 'The free monthly price quota is used up — prices are back next month.' : 'Prices are unavailable right now. Hotels and booking links still work.'}</p>}
         {view === 'saved' ? <SavedView saved={saved} cardProps={cardProps} onSearch={() => go('search')} onClear={() => setSaved([])} /> : <>
           {showingDemo && state.status !== 'loading' && <DemoNotice />}
           {state.status === 'loading' && <Skeletons />}
@@ -173,7 +203,7 @@ export default function App() {
               <div><h2 className="text-2xl font-extrabold tracking-tight">Hotels in {query}</h2><p className="text-ink-500 text-sm mt-0.5">{state.total ? `Showing ${hotels.length} of ${state.total}` : `${hotels.length} ${hotels.length === 1 ? 'property' : 'properties'}${state.next ? ' · more available' : ''}`}{state.place ? ` · ${state.place.split(',').slice(0, 3).join(',')}` : ''}</p></div>
               <label className="flex items-center gap-2 text-sm text-ink-500">Sort by
                 <select value={sort} onChange={e => setSort(e.target.value)} className="h-10 rounded-xl border border-sand-200 bg-white px-3 text-ink-900 font-semibold cursor-pointer">
-                  <option value="relevance">Relevance</option><option value="rating">Highest rated</option>{state.mode !== 'osm' && <option value="reviews">Most reviewed</option>}{state.mode === 'osm' && <option value="distance">Closest to centre</option>}
+                  <option value="relevance">Relevance</option>{!showingDemo && !priceErr && <option value="price">Lowest price</option>}<option value="rating">Highest rated</option>{state.mode !== 'osm' && <option value="reviews">Most reviewed</option>}{state.mode === 'osm' && <option value="distance">Closest to centre</option>}
                 </select>
               </label>
             </div>
@@ -191,7 +221,7 @@ export default function App() {
           <span>STAYSCOUT · portfolio project by <a className="underline hover:text-ink-900" href="https://ditalik54.github.io/">ditalik54</a></span>
         </div>
       </footer>
-      {open && <Details stub={open} onClose={() => setOpen(null)} saved={isSaved(open.id)} onSave={toggleSave} />}
+      {open && <Details stub={open} onClose={() => setOpen(null)} saved={isSaved(open.id)} onSave={toggleSave} price={priceOf(open)} stay={stay} />}
     </div>
   );
 }
@@ -346,7 +376,7 @@ function Photo({ p, className, alt, eager }) {
   );
 }
 
-function HotelCard({ h, onOpen, saved, onSave }) {
+function HotelCard({ h, onOpen, saved, onSave, price, currency, nights }) {
   return (
     <article className="group h-full flex flex-col rounded-2xl bg-white border border-sand-200 overflow-hidden hover:shadow-[0_18px_40px_-18px_#0f2a2a55] hover:-translate-y-0.5 transition">
       <div className="relative">
@@ -362,7 +392,7 @@ function HotelCard({ h, onOpen, saved, onSave }) {
         <p className="text-[13.5px] text-ink-500 flex gap-1.5"><LuMapPin className="size-4 shrink-0 mt-0.5" /><span className="line-clamp-2">{h.shortAddress || h.address}</span></p>
         <div className="flex items-center justify-between gap-2 mt-auto pt-2">
           <Rating h={h} />
-          {h.priceLevel != null && <span className="text-[13px] font-semibold text-ink-700" aria-label={`Price level ${h.priceLevel} of 4`}>{'€'.repeat(Math.max(1, h.priceLevel))}<span className="text-sand-200">{'€'.repeat(4 - Math.max(1, h.priceLevel))}</span></span>}
+          {price ? <PriceTag p={price} currency={currency} nights={nights} /> : price === 'loading' ? <span data-testid="price-loading" className="h-5 w-20 rounded skeleton" /> : h.priceLevel != null && <span className="text-[13px] font-semibold text-ink-700" aria-label={`Price level ${h.priceLevel} of 4`}>{'€'.repeat(Math.max(1, h.priceLevel))}<span className="text-sand-200">{'€'.repeat(4 - Math.max(1, h.priceLevel))}</span></span>}
         </div>
         <div className="flex gap-2 mt-2">
           <button onClick={onOpen} className="flex-1 h-10 rounded-xl bg-sand-100 hover:bg-ink-900 hover:text-white font-semibold text-sm transition-colors cursor-pointer">View details</button>
@@ -373,7 +403,7 @@ function HotelCard({ h, onOpen, saved, onSave }) {
   );
 }
 
-function Details({ stub, onClose, saved, onSave }) {
+function Details({ stub, onClose, saved, onSave, price, stay }) {
   const [h, setH] = useState(null);
   const [err, setErr] = useState(null);
   const [i, setI] = useState(0);
@@ -411,6 +441,7 @@ function Details({ stub, onClose, saved, onSave }) {
             </div>
           </div>
           {err ? <ErrorBox error={err} onRetry={load} compact /> : !h ? <div className="grid gap-3">{[1, 2, 3].map(k => <div key={k} className="h-5 rounded skeleton" style={{ width: `${90 - k * 15}%` }} />)}</div> : <>
+            {price && price !== 'loading' && price.offers?.length > 0 && <Offers p={price} stay={stay} />}
             {h.summary && <p className="text-ink-700 leading-relaxed">{h.summary}</p>}
             <ul className="grid sm:grid-cols-2 gap-3 text-[14px]">
               <li className="flex gap-3 rounded-xl bg-white border border-sand-200 p-3"><LuMapPin className="size-5 text-coral-500 shrink-0" /><span>{h.address}{h.wikidataUrl && <a href={h.wikidataUrl} target="_blank" rel="noopener noreferrer" className="flex items-center gap-1 mt-1 font-semibold text-sea-500 hover:underline">View on Wikidata<LuExternalLink className="size-3.5" /></a>}{h.osmUrl && <a href={h.osmUrl} target="_blank" rel="noopener noreferrer" className="flex items-center gap-1 mt-1 font-semibold text-sea-500 hover:underline">View on OpenStreetMap<LuExternalLink className="size-3.5" /></a>}{h.mapsUrl && <a href={h.mapsUrl} target="_blank" rel="noopener noreferrer" className="flex items-center gap-1 mt-1 font-semibold text-sea-500 hover:underline">Open in Google Maps<LuExternalLink className="size-3.5" /></a>}</span></li>
@@ -463,6 +494,49 @@ function Skeletons() {
       ))}</ul>
       <p className="sr-only">Loading…</p>
       <div className="flex justify-center mt-6 text-ink-500 text-sm gap-2 items-center text-center"><LuBedDouble className="size-4 shrink-0" />{slow ? 'Still searching — free public map servers can take up to 30 seconds for big cities. Results are cached afterwards.' : 'Searching hotels…'}</div>
+    </div>
+  );
+}
+
+function PriceTag({ p, currency, nights }) {
+  if (p === 'loading' || !p) return null;
+  if (p.min == null) return <span className="text-[12.5px] text-ink-500">No price for these dates</span>;
+  return (
+    <span className="text-right leading-tight" data-testid="price">
+      <span className="text-[12px] text-ink-500">from </span><b className="text-[17px] num">{money(p.min, currency)}</b><span className="text-[12px] text-ink-500"> /night</span>
+      <span className="block text-[11.5px] text-ink-500 truncate max-w-[160px]">{p.source}{nights > 1 ? ` · ${money(p.min * nights, currency)} total` : ''}</span>
+    </span>
+  );
+}
+
+function Offers({ p, stay }) {
+  const n = nightsOf(stay), fmt = d => new Date(d + 'T12:00:00').toLocaleDateString('en-GB', { day: 'numeric', month: 'short' });
+  return (
+    <section>
+      <h3 className="font-bold text-lg mb-1 flex items-center gap-2"><LuTag className="size-5 text-coral-600" />Prices</h3>
+      <p className="text-[13px] text-ink-500 mb-3">{fmt(stay.chkIn)} – {fmt(stay.chkOut)} · {n} {n === 1 ? 'night' : 'nights'} · {stay.adults} {stay.adults === 1 ? 'adult' : 'adults'} · per room per night</p>
+      <ul className="rounded-2xl border border-sand-200 divide-y divide-sand-200 overflow-hidden">
+        {p.offers.map((o, i) => <li key={o.code + i} className={cx('flex items-center justify-between px-4 py-2.5 text-[14px]', i === 0 && 'bg-emerald-50')}><span className="font-semibold">{o.name}{i === 0 && <span className="ml-2 text-[11px] font-bold text-emerald-700 uppercase tracking-wide">Lowest</span>}</span><span className="num font-bold">{money(o.rate, stay.currency)}</span></li>)}
+      </ul>
+      <p className="text-[12px] text-ink-500 mt-2">Live rates from Tripadvisor partners via Xotelo. Taxes and fees may be extra; the final price is set by the booking site.{p.tripadvisorUrl && <> <a className="underline hover:text-ink-900" href={p.tripadvisorUrl} target="_blank" rel="noopener noreferrer">Compare on Tripadvisor</a></>}</p>
+    </section>
+  );
+}
+
+function StayBar({ stay, setStay }) {
+  const today = new Date(); today.setMinutes(today.getMinutes() - today.getTimezoneOffset());
+  const min = today.toISOString().slice(0, 10);
+  const plus = (d, k) => { const x = new Date(d + 'T12:00:00Z'); x.setUTCDate(x.getUTCDate() + k); return x.toISOString().slice(0, 10); };
+  const setIn = v => { if (!v) return; const out = stay.chkOut > v && nightsOf({ chkIn: v, chkOut: stay.chkOut }) <= 30 ? stay.chkOut : plus(v, 1); setStay({ ...stay, chkIn: v, chkOut: out }); };
+  const setOut = v => { if (v && v > stay.chkIn && nightsOf({ chkIn: stay.chkIn, chkOut: v }) <= 30) setStay({ ...stay, chkOut: v }); };
+  const field = 'h-10 rounded-xl border border-sand-200 bg-white px-3 text-[14px] font-semibold text-ink-900 cursor-pointer';
+  return (
+    <div className="mb-6 flex flex-wrap items-end gap-3" aria-label="Dates and guests">
+      <label className="text-[12px] font-semibold text-ink-500">Check-in<input type="date" aria-label="Check-in" value={stay.chkIn} min={min} onChange={e => setIn(e.target.value)} className={cx(field, 'block mt-1')} /></label>
+      <label className="text-[12px] font-semibold text-ink-500">Check-out<input type="date" aria-label="Check-out" value={stay.chkOut} min={plus(stay.chkIn, 1)} max={plus(stay.chkIn, 30)} onChange={e => setOut(e.target.value)} className={cx(field, 'block mt-1')} /></label>
+      <label className="text-[12px] font-semibold text-ink-500">Guests<span className="flex items-center mt-1 relative"><LuUsers className="size-4 absolute left-3 text-ink-500 pointer-events-none" /><select aria-label="Guests" value={stay.adults} onChange={e => setStay({ ...stay, adults: +e.target.value })} className={cx(field, 'pl-9')}>{[1, 2, 3, 4, 5, 6].map(n => <option key={n} value={n}>{n} {n === 1 ? 'adult' : 'adults'}</option>)}</select></span></label>
+      <label className="text-[12px] font-semibold text-ink-500">Currency<select aria-label="Currency" value={stay.currency} onChange={e => setStay({ ...stay, currency: e.target.value })} className={cx(field, 'block mt-1')}>{['EUR', 'USD', 'GBP', 'CHF'].map(c => <option key={c}>{c}</option>)}</select></label>
+      <span className="text-[13px] text-ink-500 pb-2.5 num">{nightsOf(stay)} {nightsOf(stay) === 1 ? 'night' : 'nights'}</span>
     </div>
   );
 }
