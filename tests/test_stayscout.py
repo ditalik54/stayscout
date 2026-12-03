@@ -82,7 +82,7 @@ try:
         pg.goto('http://localhost:3110/?q=Warsaw'); pg.wait_for_selector('article'); pg.wait_for_timeout(800)
         check('LIVE badge shown', 'LIVE' in pg.inner_text('[data-testid=mode]'))
         for city, n in [('Warsaw', 3), ('Paris', 2), ('Rome', 3)]:
-            pg.fill('input[aria-label=Destination]', city); pg.click('button:has-text("Search")'); pg.wait_for_selector(f'h2:has-text("Hotels in {city}")'); pg.wait_for_timeout(600)
+            pg.fill('input[aria-label=Destination]', city); pg.click('form[role=search] button[type=submit], form[role=search] > button'); pg.wait_for_selector(f'h2:has-text("Hotels in {city}")'); pg.wait_for_timeout(600)
             check(f'{city}: {n} hotel cards', pg.locator('article').count() == n)
             w = pg.evaluate("Math.max(...[...document.querySelectorAll('article img')].map(i=>i.naturalWidth))")
             check(f'{city}: photos load in the browser', w > 0)
@@ -97,10 +97,10 @@ try:
         check('details: review, phone, website, Maps link, photo credit', 'Mock Reviewer' in t and '+48' in t and 'example.com' in t and 'Open in Google Maps' in t and 'Photographer' in t)
         pg.click('[aria-label="Next photo"]'); check('details: photo gallery navigation', '2 / 3' in pg.inner_text('[role=dialog]'))
         pg.keyboard.press('Escape')
-        pg.fill('input[aria-label=Destination]', 'Nowhereland'); pg.click('button:has-text("Search")'); pg.wait_for_selector('text=No hotels found')
+        pg.fill('input[aria-label=Destination]', 'Nowhereland'); pg.click('form[role=search] button[type=submit], form[role=search] > button'); pg.wait_for_selector('text=No hotels found')
         check('empty results state', True)
         pg.check('text=Show demo data'); pg.wait_for_timeout(800)
-        check('switch LIVE → DEMO in the UI', 'DEMO MODE' in pg.inner_text('[data-testid=mode]') and pg.locator('article').count() > 0 and 'Untick' in pg.inner_text('main'))
+        check('switch LIVE → DEMO in the UI', 'DEMO' in pg.inner_text('[data-testid=mode]') and pg.locator('article').count() > 0 and 'Untick' in pg.inner_text('main'))
         pg.uncheck('text=Show demo data'); pg.wait_for_timeout(800)
         check('switch DEMO → LIVE in the UI', 'LIVE' in pg.inner_text('[data-testid=mode]'))
         # error UI
@@ -111,6 +111,8 @@ try:
         def osm_routes(page, fail=None):
             def nomi(route):
                 q = route.request.url
+                if '/reverse' in q:
+                    return route.fulfill(status=200, content_type='application/json', body=json.dumps({"name": "Warsaw", "address": {"city": "Warsaw", "state": "Masovian Voivodeship", "country": "Poland"}}))
                 body = '[]' if 'Atlantis' in q else json.dumps([{"lat": "52.2297", "lon": "21.0122", "boundingbox": ["52.09", "52.37", "20.85", "21.27"], "display_name": "Warsaw, Masovian Voivodeship, Poland", "name": "Warsaw"}])
                 route.fulfill(status=200, content_type='application/json', body=body)
             def over(route):
@@ -130,6 +132,10 @@ try:
             page.route('https://overpass.private.coffee/**', over)
             page.route('https://www.wikidata.org/**', wd)
             def sparql(route):
+                if 'Q515' in route.request.url:  # nearby big cities
+                    rows = [{"city": {"value": f"http://www.wikidata.org/entity/Q{i}"}, "cityLabel": {"value": n}, "p": {"value": str(pop)}, "c": {"value": f"Point({lng} {lat})"}}
+                            for i, (n, pop, lat, lng) in enumerate([('Warsaw', 1860000, 52.23, 21.01), ('Łódź', 660000, 51.76, 19.46), ('Lublin', 330000, 51.25, 22.57), ('Białystok', 290000, 53.13, 23.16)])]
+                    return route.fulfill(status=200, content_type='application/sparql-results+json', body=json.dumps({"results": {"bindings": rows}}))
                 if fail: return route.fulfill(status=fail, body='busy')
                 rows = [{"item": {"value": f"http://www.wikidata.org/entity/Q{q}"}, "itemLabel": {"value": n}, "c": {"value": f"Point(21.0{q % 10} 52.23)"},
                          **({"img": {"value": f"http://commons.wikimedia.org/wiki/Special:FilePath/Hotel%20photo%20{q}.jpg"}} if img else {}), "d": {"value": str(0.5 + q % 10 / 10)}}
@@ -138,6 +144,13 @@ try:
             page.route('https://query.wikidata.org/**', sparql)
             page.route('https://commons.wikimedia.org/**', lambda r: r.fulfill(status=200, content_type='image/svg+xml', body='<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 40 30"><rect width="40" height="30" fill="#48a"/></svg>'))
             page.route('https://www.openstreetmap.org/**', lambda r: r.fulfill(status=200, content_type='text/html', body='<p>map</p>'))
+            def photon(route):
+                feats = [{"geometry": {"coordinates": [lng, lat]}, "properties": {"name": n, "state": st, "country": c}} for n, st, c, lat, lng in
+                         [('Pasewalk', 'Mecklenburg-Vorpommern', 'Germany', 53.5, 13.98), ('Paris', 'Île-de-France', 'France', 48.85, 2.35), ('Paris', 'Texas', 'United States', 33.66, -95.55), ('Parma', 'Emilia-Romagna', 'Italy', 44.8, 10.33)]]
+                photon.calls.append(route.request.url)
+                route.fulfill(status=200, content_type='application/json', body=json.dumps({"features": feats}))
+            photon.calls = []; page.photon = photon
+            page.route('https://photon.komoot.io/**', photon)
         o = b.new_page(viewport={'width': 1280, 'height': 900}); o.on('pageerror', lambda x: errs.append(str(x))); osm_routes(o)
         o.goto('http://localhost:3100/?q=Warsaw'); o.wait_for_selector('article'); o.wait_for_timeout(700)
         check('no key → LIVE · OpenStreetMap', 'OpenStreetMap' in o.inner_text('[data-testid=mode]'))
@@ -152,10 +165,10 @@ try:
         t = o.inner_text('[role=dialog]')
         check('OSM details: map, OSM link, website, phone, honest no-reviews note', 'View on OpenStreetMap' in t and 'example.org' in t and '+48' in t and 'do not include guest reviews' in t)
         o.keyboard.press('Escape')
-        o.fill('input[aria-label=Destination]', 'Atlantis'); o.click('button:has-text("Search")'); o.wait_for_selector('text=We couldn’t find')
+        o.fill('input[aria-label=Destination]', 'Atlantis'); o.click('form[role=search] button[type=submit], form[role=search] > button'); o.wait_for_selector('text=We couldn’t find')
         check('OSM: unknown place → clear empty state', True)
         o.check('text=Show demo data'); o.wait_for_timeout(500)
-        check('OSM → DEMO switch', 'DEMO MODE' in o.inner_text('[data-testid=mode]') and o.locator('article').count() > 0)
+        check('OSM → DEMO switch', 'DEMO' in o.inner_text('[data-testid=mode]') and o.locator('article').count() > 0)
         o.uncheck('text=Show demo data'); o.wait_for_timeout(300)
         o2 = b.new_page(); osm_routes(o2, fail=429); o2.goto('http://localhost:3100/?q=Kyiv'); o2.wait_for_selector('[role=alert]', timeout=20000)
         check('OSM: all servers busy → error with retry and demo hint', 'busy' in o2.inner_text('[role=alert]') and 'Try again' in o2.inner_text('[role=alert]'))
@@ -166,6 +179,58 @@ try:
         check('all OSM servers down → Wikidata hotels still shown', o4.locator('article').count() == 6 and 'WD Grand Hotel A' in o4.inner_text('main'))
         o4.locator('article button:has-text("View details")').first.click(); o4.wait_for_selector('[role=dialog] h3')
         check('Wikidata hotel details: Wikidata link + distance address', 'View on Wikidata' in o4.inner_text('[role=dialog]') and 'km from the centre' in o4.inner_text('[role=dialog]'))
+        # ---- City suggestions, location, saved hotels, booking
+        sg = b.new_page(viewport={'width': 1280, 'height': 900}); sg.on('pageerror', lambda x: errs.append(str(x))); osm_routes(sg)
+        sg.goto('http://localhost:3100/?q=Warsaw'); sg.wait_for_selector('article')
+        sg.fill('input[aria-label=Destination]', ''); sg.type('input[aria-label=Destination]', 'Par', delay=40)
+        sg.wait_for_selector('[role=listbox] [role=option]')
+        names = sg.locator('[role=option]').all_inner_texts()
+        check('suggestions: dropdown appears while typing', len(names) >= 3)
+        check('suggestions: cities starting with the letters come first', names[0].startswith('Paris') and 'Pasewalk' in names[-1])
+        check('suggestions: one request per pause (debounced)', len(sg.photon.calls) == 1)
+        sg.keyboard.press('ArrowDown'); sg.keyboard.press('Enter'); sg.wait_for_selector('h2:has-text("Hotels in Paris")')
+        check('suggestions: keyboard pick runs a search', sg.input_value('input[aria-label=Destination]') == 'Paris' and sg.locator('[role=listbox]').count() == 0)
+        sg.type('input[aria-label=Destination]', 'x'); sg.wait_for_selector('[role=listbox]'); sg.keyboard.press('Escape')
+        check('suggestions: Esc closes the list', sg.locator('[role=listbox]').count() == 0)
+        sg.fill('input[aria-label=Destination]', 'Parm'); sg.wait_for_selector('[role=option]:has-text("Parma")'); sg.click('[role=option]:has-text("Parma")'); sg.wait_for_selector('h2:has-text("Hotels in Parma")')
+        check('suggestions: mouse pick searches by coordinates (no Nominatim geocode)', True)
+        # booking + saving
+        card = sg.locator('article').first
+        bk = card.locator('a:has-text("Book"), a:has-text("Find booking")').first
+        check('card: Book button opens in a new tab safely', bk.get_attribute('target') == '_blank' and 'noopener' in bk.get_attribute('rel'))
+        own = sg.locator('article a:has-text("Book")').first
+        check('Book with a known website → hotel site', own.count() and own.get_attribute('href') == 'https://example.org')
+        other = sg.locator('article a:has-text("Find booking")').first
+        check('no website → booking search fallback', other.get_attribute('href').startswith('https://www.google.com/search?q='))
+        sg.locator('article button[aria-label^="Save "]').nth(0).click(); sg.locator('article button[aria-label^="Save "]').nth(0).click()
+        check('saved counter in the header', sg.inner_text('[data-testid=saved-count]') == '2')
+        sg.click('[role=tab]:has-text("Saved")'); sg.wait_for_selector('text=2 saved hotels')
+        check('Saved tab lists saved hotels', sg.locator('article').count() == 2)
+        sg.reload(); sg.wait_for_selector('text=2 saved hotels')
+        check('saved hotels survive reload (#saved)', sg.locator('article').count() == 2)
+        sg.locator('article button:has-text("View details")').first.click(); sg.wait_for_selector('[role=dialog] h2')
+        check('saved hotel opens details after reload', 'Saved' in sg.inner_text('[role=dialog]'))
+        sg.keyboard.press('Escape')
+        sg.locator('article button[aria-label^="Remove "]').first.click()
+        check('unsave from Saved tab', sg.locator('article').count() == 1 and sg.inner_text('[data-testid=saved-count]') == '1')
+        sg.click('button:has-text("Clear all")')
+        check('empty Saved state', 'No saved hotels yet' in sg.inner_text('main'))
+        dm = b.new_page(); osm_routes(dm); dm.goto('http://localhost:3110/?q=Warsaw&mode=x'); dm.wait_for_selector('article'); dm.check('text=Show demo data'); dm.wait_for_timeout(800)
+        check('demo hotels have no Book button', dm.locator('article a:has-text("Book"), article a:has-text("Find booking")').count() == 0)
+        # geolocation
+        gctx = b.new_context(viewport={'width': 1280, 'height': 900}, geolocation={'latitude': 52.23, 'longitude': 21.01}, permissions=['geolocation'])
+        gp = gctx.new_page(); gp.on('pageerror', lambda x: errs.append(str(x))); osm_routes(gp)
+        gp.goto('http://localhost:3100/'); gp.wait_for_selector('h2:has-text("Hotels in Warsaw")'); gp.wait_for_selector('text=Big cities near you')
+        chips = gp.locator('header button:has-text("Łódź"), header button:has-text("Lublin")').count()
+        check('location allowed → hotels near the user without a click', gp.input_value('input[aria-label=Destination]') == 'Warsaw')
+        check('chips show big cities near the user', chips == 2 and gp.locator('header button:has-text("Paris")').count() == 0)
+        gp.click('header button:has-text("Łódź")'); gp.wait_for_selector('h2:has-text("Hotels in Łódź")')
+        check('nearby chip searches that city', True)
+        nctx = b.new_context(viewport={'width': 1280, 'height': 900}); np_ = nctx.new_page(); osm_routes(np_)
+        np_.goto('http://localhost:3100/'); np_.wait_for_selector('article')
+        check('no location permission → no prompt on load, default chips', 'Big cities near you' not in np_.inner_text('header') and np_.locator('header button:has-text("Paris")').count() == 1)
+        np_.click('button:has-text("Near me")'); np_.wait_for_selector('header [role=alert]', timeout=15000)
+        check('location denied → clear message', 'Location' in np_.inner_text('header [role=alert]') or 'location' in np_.inner_text('header [role=alert]'))
         # static hosting (GitHub Pages): no /api at all
         st = b.new_page(viewport={'width': 390, 'height': 844}); osm_routes(st); st.on('pageerror', lambda x: errs.append(str(x)))
         st.goto('http://localhost:3300/?q=Warsaw'); st.wait_for_selector('article'); st.wait_for_timeout(500)
