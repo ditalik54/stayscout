@@ -1,0 +1,33 @@
+@import "tailwindcss";
+
+@theme {
+  --font-sans: "Plus Jakarta Sans", ui-sans-serif, system-ui, -apple-system, "Segoe UI", sans-serif;
+  --color-ink-900: #0f2a2a;
+  --color-ink-700: #2c4a49;
+  --color-ink-500: #5b7270;
+  --color-ink-300: #a9b9b6;
+  --color-sand-50: #fbf8f3;
+  --color-sand-100: #f4eee4;
+  --color-sand-200: #e9e0d1;
+  --color-coral-400: #ff8f72;
+  --color-coral-500: #ff7a59;
+  --color-coral-600: #ec5f3c;
+  --color-sea-500: #1f8a7a;
+  --animate-fade: fade .3s ease both;
+  --animate-shimmer: shimmer 1.4s linear infinite;
+  @keyframes fade { from { opacity: 0; transform: translateY(6px) } to { opacity: 1; transform: none } }
+  @keyframes shimmer { from { background-position: -400px 0 } to { background-position: 400px 0 } }
+}
+
+@layer base {
+  :focus-visible { outline: 3px solid var(--color-coral-500); outline-offset: 2px; border-radius: 10px; }
+  input, button, select { font: inherit; color: inherit; }
+  .num { font-variant-numeric: tabular-nums; }
+  @media (prefers-reduced-motion: reduce) { *, *::before, *::after { animation: none !important; transition: none !important; } }
+}
+
+@utility skeleton {
+  background: linear-gradient(90deg, #efe7da 0, #f8f3ea 40%, #efe7da 80%);
+  background-size: 800px 100%;
+  animation: var(--animate-shimmer);
+}
