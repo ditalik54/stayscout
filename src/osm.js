@@ -19,7 +19,7 @@ const store = {
 const mem = new Map(); // element cache for details: id -> hotel
 
 let lastNominatim = 0;
-async function nominatimThrottle() {
+export async function nominatimThrottle() {
   const wait = lastNominatim + 1100 - Date.now();
   if (wait > 0) await new Promise(r => setTimeout(r, wait));
   lastNominatim = Date.now();
@@ -172,14 +172,20 @@ function merge(wd, osm, g) {
   return out.sort((a, b) => (b._score - a._score) || (a.distanceKm - b.distanceKm));
 }
 
-export async function osmSearch(q, page = 0, onUpdate) {
+// A place picked from suggestions or from geolocation already has coordinates: no geocoding needed.
+export function placeFromPoint({ lat, lng, name, label }) {
+  const R = 0.09;
+  return { name, label: label || name, lat, lng, bbox: [lat - R, lng - R * 1.5, lat + R, lng + R * 1.5] };
+}
+
+export async function osmSearch(q, page = 0, onUpdate, point) {
   q = q.trim();
   if (q.length < 2 || q.length > 80) throw { code: 'BAD_QUERY', message: 'Enter a destination between 2 and 80 characters.' };
-  const key = `ss-osm-${VERSION}:` + q.toLowerCase();
+  const key = `ss-osm-${VERSION}:` + (point ? `${point.lat.toFixed(2)},${point.lng.toFixed(2)}` : q.toLowerCase());
   let all = store.get(key);
   let city;
   if (!all) {
-    const g = await geocode(q);
+    const g = point ? placeFromPoint(point) : await geocode(q);
     if (!g) return { mode: 'osm', query: q, place: null, hotels: [], nextPageToken: null };
     const seen = new Set();
     const toOsm = data => (data.elements || []).filter(el => el.tags?.name).map(el => normalize(el, g.name))

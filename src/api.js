@@ -23,10 +23,10 @@ export async function getHealth() {
   } catch { return { provider: 'osm', server: false }; }
 }
 
-export function searchHotels(q, { pageToken, demo, provider, onUpdate }) {
+export function searchHotels(q, { pageToken, demo, provider, onUpdate, point }) {
   if (demo) { const query = q.trim(); if (query.length < 2) return Promise.reject({ code: 'BAD_QUERY', message: 'Enter a destination between 2 and 80 characters.' }); return Promise.resolve({ mode: 'demo', ...demoSearch({ query, pageToken }) }); }
   if (provider === 'google') return get('api/hotels/search', { q, pageToken });
-  return osmSearch(q, Number(pageToken) || 0, onUpdate);
+  return osmSearch(q, Number(pageToken) || 0, onUpdate, point);
 }
 
 export function getHotel(id) {
