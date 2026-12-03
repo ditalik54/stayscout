@@ -79,7 +79,7 @@ export async function nearbyCities({ lat, lng }) {
   const list = (data.results?.bindings || []).map(b => {
     const m = /Point\(([-\d.]+) ([-\d.]+)\)/.exec(b.c?.value || '');
     return { name: b.cityLabel?.value, lat: m ? +m[2] : null, lng: m ? +m[1] : null };
-  }).filter(c => c.name && !/^Q\d+$/.test(c.name) && c.lat != null && !seen.has(fold(c.name)) && seen.add(fold(c.name))).slice(0, 6);
+  }).filter(c => c.name && !/^Q\d+$/.test(c.name) && !/urban area|metropolitan|agglomeration|conurbation|voivodeship|county/i.test(c.name) && c.lat != null && !seen.has(fold(c.name)) && seen.add(fold(c.name))).slice(0, 6);
   ls.set(key, list);
   return list;
 }
