@@ -35,6 +35,7 @@ def get(port, path, follow=True):
 
 try:
     procs.append(subprocess.Popen(['node', 'tests/mock-google.mjs'], cwd=ROOT, stdout=subprocess.DEVNULL))
+    procs.append(subprocess.Popen(['python3', '-m', 'http.server', '3300', '--directory', os.path.join(ROOT, 'public')], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL))
     for port, env in SERVERS.items():
         e = {k: v for k, v in os.environ.items() if k not in ('GOOGLE_MAPS_API_KEY', 'STAYSCOUT_FORCE_DEMO', 'PLACES_API_BASE_URL')}
         e.update(env, PORT=str(port))
@@ -49,9 +50,9 @@ try:
     check('live search Warsaw returns hotels', s == 200 and d['mode'] == 'live' and len(d['hotels']) == 3)
     h = d['hotels'][0]
     check('hotel has name, address, rating, review count', h['name'] and h['address'] and h['rating'] and h['reviewCount'])
-    check('photo URL points to our proxy, not Google', h['photos'][0]['url'].startswith('/api/photo?name=places%2F'))
+    check('photo URL points to our proxy, not Google', h['photos'][0]['url'].startswith('api/photo?name=places%2F'))
     check('missing rating is null, not 0', d['hotels'][1]['rating'] is None)
-    s, hd, _ = get(3110, h['photos'][0]['url'], follow=False)
+    s, hd, _ = get(3110, '/' + h['photos'][0]['url'], follow=False)
     check('photo proxy redirects (302) to image URL', s == 302 and hd['Location'].startswith('http://localhost:3201/img/'))
     check('photo redirect does not leak the key', 'key=' not in hd['Location'])
     check('invalid photo name rejected', get(3110, '/api/photo?name=../../etc')[0] == 400)
@@ -106,14 +107,73 @@ try:
         e2 = b.new_page(); e2.goto('http://localhost:3111/?q=Paris'); e2.wait_for_selector('[role=alert]')
         t = e2.inner_text('[role=alert]')
         check('error UI explains invalid key and offers retry', 'not valid' in t and 'Try again' in t)
-        # demo server
-        d2 = b.new_page(viewport={'width': 390, 'height': 844}); d2.goto('http://localhost:3100/?q=Rome'); d2.wait_for_selector('article'); d2.wait_for_timeout(500)
-        check('no key → DEMO badge + notice', 'DEMO MODE' in d2.inner_text('[data-testid=mode]') and 'fictional sample hotels' in d2.inner_text('main'))
-        check('mobile: no horizontal scroll', d2.evaluate('document.documentElement.scrollWidth') <= 390)
-        d2.locator('article button:has-text("View details")').first.click(); d2.wait_for_selector('text=Guest reviews from Google appear in LIVE MODE')
-        check('demo details: no fake reviews', True)
+        # ---- OpenStreetMap source (no key). Public OSM services are mocked here with their documented formats.
+        def osm_routes(page, fail=None):
+            def nomi(route):
+                q = route.request.url
+                body = '[]' if 'Atlantis' in q else json.dumps([{"lat": "52.2297", "lon": "21.0122", "boundingbox": ["52.09", "52.37", "20.85", "21.27"], "display_name": "Warsaw, Masovian Voivodeship, Poland", "name": "Warsaw"}])
+                route.fulfill(status=200, content_type='application/json', body=body)
+            def over(route):
+                if fail: return route.fulfill(status=fail, body='rate limited')
+                els = [{"type": "node", "id": 100 + i, "lat": 52.23 + i / 1000, "lon": 21.01, "tags": {"tourism": "hotel", "name": f"OSM Hotel {i}",
+                        **({"addr:street": "Krakowskie Przedmieście", "addr:housenumber": str(40 + i), "addr:postcode": "00-071", "addr:city": "Warszawa"} if i % 3 else {}),
+                        **({"stars": str(3 + i % 3)} if i % 2 == 0 else {}), **({"wikidata": f"Q{900 + i}"} if i < 4 else {}), **({"website": "https://example.org"} if i == 0 else {}), **({"phone": "+48 22 111 11 11"} if i == 0 else {})}} for i in range(14)]
+                els.append({"type": "way", "id": 555, "center": {"lat": 52.24, "lon": 21.0}, "tags": {"tourism": "hotel", "name": "OSM Hotel 1"}})  # duplicate name is dropped
+                route.fulfill(status=200, content_type='application/json', body=json.dumps({"elements": els}))
+            def wd(route):
+                ents = {f"Q{900 + i}": {"claims": {"P18": [{"mainsnak": {"datavalue": {"value": f"Hotel photo {i}.jpg"}}}]}} for i in range(4)}
+                route.fulfill(status=200, content_type='application/json', body=json.dumps({"entities": ents}))
+            page.route('https://nominatim.openstreetmap.org/**', nomi)
+            page.route('https://overpass-api.de/**', over)
+            page.route('https://overpass.kumi.systems/**', over)
+            page.route('https://maps.mail.ru/**', over)
+            page.route('https://overpass.private.coffee/**', over)
+            page.route('https://www.wikidata.org/**', wd)
+            def sparql(route):
+                if fail: return route.fulfill(status=fail, body='busy')
+                rows = [{"item": {"value": f"http://www.wikidata.org/entity/Q{q}"}, "itemLabel": {"value": n}, "c": {"value": f"Point(21.0{q % 10} 52.23)"},
+                         **({"img": {"value": f"http://commons.wikimedia.org/wiki/Special:FilePath/Hotel%20photo%20{q}.jpg"}} if img else {}), "d": {"value": str(0.5 + q % 10 / 10)}}
+                        for q, n, img in [(900, 'OSM Hotel 0', True), (901, 'OSM Hotel 1', True), (902, 'OSM Hotel 2', False), (903, 'OSM Hotel 3', True), (950, 'WD Grand Hotel A', True), (951, 'WD Grand Hotel B', False)]]
+                route.fulfill(status=200, content_type='application/sparql-results+json', body=json.dumps({"results": {"bindings": rows}}))
+            page.route('https://query.wikidata.org/**', sparql)
+            page.route('https://commons.wikimedia.org/**', lambda r: r.fulfill(status=200, content_type='image/svg+xml', body='<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 40 30"><rect width="40" height="30" fill="#48a"/></svg>'))
+            page.route('https://www.openstreetmap.org/**', lambda r: r.fulfill(status=200, content_type='text/html', body='<p>map</p>'))
+        o = b.new_page(viewport={'width': 1280, 'height': 900}); o.on('pageerror', lambda x: errs.append(str(x))); osm_routes(o)
+        o.goto('http://localhost:3100/?q=Warsaw'); o.wait_for_selector('article'); o.wait_for_timeout(700)
+        check('no key → LIVE · OpenStreetMap', 'OpenStreetMap' in o.inner_text('[data-testid=mode]'))
+        check('OSM+Wikidata: 12 per page, duplicates merged (14 OSM + 6 WD → 16)', o.locator('article').count() == 12 and 'of 16' in o.inner_text('main'))
+        check('OSM: Wikimedia photos load', o.evaluate("[...document.querySelectorAll('article img')].filter(i=>i.naturalWidth>0).length") >= 4)
+        t = o.inner_text('main')
+        check('OSM: addresses and star classes shown', 'Krakowskie Przedmieście' in t and '-star hotel' in t)
+        check('OSM: ODbL attribution in footer', 'OpenStreetMap contributors' in o.inner_text('footer'))
+        o.click('button:has-text("Show more hotels")'); o.wait_for_timeout(500)
+        check('OSM: “Show more” pages through results', o.locator('article').count() == 16)
+        o.locator('article button:has-text("View details")').first.click(); o.wait_for_selector('[role=dialog] iframe')
+        t = o.inner_text('[role=dialog]')
+        check('OSM details: map, OSM link, website, phone, honest no-reviews note', 'View on OpenStreetMap' in t and 'example.org' in t and '+48' in t and 'do not include guest reviews' in t)
+        o.keyboard.press('Escape')
+        o.fill('input[aria-label=Destination]', 'Atlantis'); o.click('button:has-text("Search")'); o.wait_for_selector('text=We couldn’t find')
+        check('OSM: unknown place → clear empty state', True)
+        o.check('text=Show demo data'); o.wait_for_timeout(500)
+        check('OSM → DEMO switch', 'DEMO MODE' in o.inner_text('[data-testid=mode]') and o.locator('article').count() > 0)
+        o.uncheck('text=Show demo data'); o.wait_for_timeout(300)
+        o2 = b.new_page(); osm_routes(o2, fail=429); o2.goto('http://localhost:3100/?q=Kyiv'); o2.wait_for_selector('[role=alert]', timeout=20000)
+        check('OSM: all servers busy → error with retry and demo hint', 'busy' in o2.inner_text('[role=alert]') and 'Try again' in o2.inner_text('[role=alert]'))
+        o3 = b.new_page(); osm_routes(o3); o3.route('https://overpass-api.de/**', lambda r: r.fulfill(status=502, body='at capacity')); o3.goto('http://localhost:3100/?q=Warsaw'); o3.wait_for_selector('article', timeout=20000)
+        check('OSM: main server at capacity → falls back to mirror', o3.locator('article').count() == 12 and 'of 16' in o3.inner_text('main'))
+        o4 = b.new_page(); osm_routes(o4); [o4.route(u, lambda r: r.fulfill(status=504, body='x')) for u in ['https://overpass-api.de/**', 'https://maps.mail.ru/**']]
+        o4.goto('http://localhost:3100/?q=Warsaw'); o4.wait_for_selector('article', timeout=40000)
+        check('all OSM servers down → Wikidata hotels still shown', o4.locator('article').count() == 6 and 'WD Grand Hotel A' in o4.inner_text('main'))
+        o4.locator('article button:has-text("View details")').first.click(); o4.wait_for_selector('[role=dialog] h3')
+        check('Wikidata hotel details: Wikidata link + distance address', 'View on Wikidata' in o4.inner_text('[role=dialog]') and 'km from the centre' in o4.inner_text('[role=dialog]'))
+        # static hosting (GitHub Pages): no /api at all
+        st = b.new_page(viewport={'width': 390, 'height': 844}); osm_routes(st); st.on('pageerror', lambda x: errs.append(str(x)))
+        st.goto('http://localhost:3300/?q=Warsaw'); st.wait_for_selector('article'); st.wait_for_timeout(500)
+        check('static hosting without server → OpenStreetMap live', 'OpenStreetMap' in st.inner_text('[data-testid=mode]'))
+        check('mobile: no horizontal scroll', st.evaluate('document.documentElement.scrollWidth') <= 390)
+        st.screenshot(path='/tmp/ss_mobile.png')
+        o.screenshot(path='/tmp/ss_osm.png', full_page=True)
         pg.goto('http://localhost:3110/?q=Rome'); pg.wait_for_selector('article'); pg.screenshot(path='/tmp/ss_live.png', full_page=True)
-        d2.keyboard.press('Escape'); d2.screenshot(path='/tmp/ss_mobile.png')
         check('no JavaScript errors', not errs)
         b.close()
 finally:
