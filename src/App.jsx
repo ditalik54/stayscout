@@ -16,6 +16,7 @@ export default function App() {
   const [sort, setSort] = useState('relevance');
   const [open, setOpen] = useState(null);
   const reqId = useRef(0);
+  const shownRef = useRef(0);
 
   useEffect(() => { getHealth().then(setHealth); }, []);
 
@@ -25,21 +26,30 @@ export default function App() {
     setQuery(q); setState(s => ({ ...s, status: 'loading', error: null }));
     const u = new URL(location.href); u.searchParams.set('q', q); history.replaceState(null, '', u);
     try {
-      const r = await searchHotels(q, { demo: useDemo });
+      const onUpdate = async () => {
+        if (id !== reqId.current) return;
+        try {
+          const shown = shownRef.current, pages = Math.max(1, Math.ceil(shown / 12)); let hotels = [], last;
+          for (let p = 0; p < pages; p++) { last = await searchHotels(q, { pageToken: p ? String(p) : undefined, provider: health?.provider }); hotels = hotels.concat(last.hotels); }
+          if (id === reqId.current) setState(s => ({ ...s, hotels, next: last.nextPageToken, total: last.total, enriched: true }));
+        } catch { /* keep the first results */ }
+      };
+      const r = await searchHotels(q, { demo: useDemo, provider: health?.provider, onUpdate });
       if (id !== reqId.current) return;
-      setState({ status: r.hotels.length ? 'done' : 'empty', hotels: r.hotels, next: r.nextPageToken, error: null, mode: r.mode });
+      setState({ status: r.hotels.length ? 'done' : 'empty', hotels: r.hotels, next: r.nextPageToken, error: null, mode: r.mode, place: r.place, total: r.total, notFound: r.place === null });
     } catch (e) { if (id === reqId.current) setState({ status: 'error', hotels: [], next: null, error: e, mode: null }); }
-  }, []);
+  }, [health]);
 
   useEffect(() => { if (health) run(input, demo); }, [health, demo]); // eslint-disable-line
 
   const loadMore = async () => {
     setMore(true);
-    try { const r = await searchHotels(query, { pageToken: state.next, demo }); setState(s => ({ ...s, hotels: [...s.hotels, ...r.hotels.filter(h => !s.hotels.some(x => x.id === h.id))], next: r.nextPageToken })); }
+    try { const r = await searchHotels(query, { pageToken: state.next, demo, provider: health?.provider }); setState(s => ({ ...s, hotels: [...s.hotels, ...r.hotels.filter(h => !s.hotels.some(x => x.id === h.id))], next: r.nextPageToken })); }
     catch (e) { setState(s => ({ ...s, moreError: e.message })); }
     setMore(false);
   };
 
+  shownRef.current = state.hotels.length;
   const hotels = useMemo(() => {
     const a = [...state.hotels];
     if (sort === 'rating') a.sort((x, y) => (y.rating ?? -1) - (x.rating ?? -1));
@@ -47,8 +57,7 @@ export default function App() {
     return a;
   }, [state.hotels, sort]);
 
-  const live = health?.mode === 'live';
-  const showingDemo = state.mode === 'demo' || (!live && health);
+  const showingDemo = state.mode === 'demo';
 
   return (
     <div className="min-h-screen flex flex-col">
@@ -63,7 +72,7 @@ export default function App() {
           </nav>
           <div className="pt-8 pb-10 sm:pt-12 sm:pb-14 max-w-3xl">
             <h1 className="text-[34px] sm:text-5xl font-extrabold tracking-tight leading-[1.05]">Find your next stay, <span className="text-coral-400">anywhere.</span></h1>
-            <p className="text-white/70 mt-3 text-[16px] sm:text-lg max-w-xl">Real hotels with photos, ratings and addresses — search any city in the world.</p>
+            <p className="text-white/70 mt-3 text-[16px] sm:text-lg max-w-xl">Real hotels with photos, star ratings and addresses — search any city in the world.</p>
             <form className="mt-7 flex gap-2 bg-white rounded-2xl p-2 shadow-[0_20px_60px_-20px_#000a]" onSubmit={e => { e.preventDefault(); run(input, demo); }} role="search">
               <label className="flex-1 flex items-center gap-3 pl-3 min-w-0">
                 <LuSearch className="size-5 text-ink-500 shrink-0" />
@@ -82,18 +91,18 @@ export default function App() {
       </header>
 
       <main className="flex-1 max-w-6xl w-full mx-auto px-4 sm:px-6 py-8">
-        {showingDemo && state.status !== 'loading' && <DemoNotice keyConfigured={health?.keyConfigured} live={live} />}
+        {showingDemo && state.status !== 'loading' && <DemoNotice />}
         {state.status === 'loading' && <Skeletons />}
         {state.status === 'error' && <ErrorBox error={state.error} onRetry={() => run(input, demo)} />}
         {state.status === 'empty' && <div className="text-center py-16 animate-fade">
           <div className="size-14 mx-auto rounded-2xl bg-sand-100 grid place-items-center text-ink-500 mb-4"><LuSearchX className="size-6" /></div>
-          <h2 className="text-xl font-bold">No hotels found for “{query}”</h2>
-          <p className="text-ink-500 mt-1">Check the spelling or try a nearby city.</p>
+          <h2 className="text-xl font-bold">{state.notFound ? <>We couldn’t find “{query}”</> : <>No hotels found in “{query}”</>}</h2>
+          <p className="text-ink-500 mt-1">{state.notFound ? 'Check the spelling or try the city name in English.' : 'Try a larger city nearby.'}</p>
           <div className="flex flex-wrap justify-center gap-2 mt-5">{DESTINATIONS.slice(0, 3).map(d => <button key={d} onClick={() => { setInput(d); run(d, demo); }} className="h-9 px-4 rounded-full border border-sand-200 bg-white hover:border-ink-300 text-sm font-semibold cursor-pointer">{d}</button>)}</div>
         </div>}
         {state.status === 'done' && <div className="animate-fade">
           <div className="flex flex-wrap items-end justify-between gap-3 mb-5">
-            <div><h2 className="text-2xl font-extrabold tracking-tight">Hotels in {query}</h2><p className="text-ink-500 text-sm mt-0.5">{hotels.length} {hotels.length === 1 ? 'property' : 'properties'}{state.next ? ' · more available' : ''}</p></div>
+            <div><h2 className="text-2xl font-extrabold tracking-tight">Hotels in {query}</h2><p className="text-ink-500 text-sm mt-0.5">{state.total ? `Showing ${hotels.length} of ${state.total}` : `${hotels.length} ${hotels.length === 1 ? 'property' : 'properties'}${state.next ? ' · more available' : ''}`}{state.place ? ` · ${state.place.split(',').slice(0, 3).join(',')}` : ''}</p></div>
             <label className="flex items-center gap-2 text-sm text-ink-500">Sort by
               <select value={sort} onChange={e => setSort(e.target.value)} className="h-10 rounded-xl border border-sand-200 bg-white px-3 text-ink-900 font-semibold cursor-pointer">
                 <option value="relevance">Relevance</option><option value="rating">Highest rated</option><option value="reviews">Most reviewed</option>
@@ -109,7 +118,7 @@ export default function App() {
 
       <footer className="border-t border-sand-200 text-[13px] text-ink-500">
         <div className="max-w-6xl mx-auto px-4 sm:px-6 py-5 flex flex-wrap gap-x-6 gap-y-2 justify-between">
-          <span>{state.mode === 'live' ? <>Hotel data, photos and reviews from <b className="text-ink-700">Google Maps</b> via Places API (New).</> : 'DEMO MODE: fictional sample hotels and illustrations.'}</span>
+          <span>{state.mode === 'live' ? <>Hotel data, photos and reviews from <b className="text-ink-700">Google Maps</b> via Places API (New).</> : state.mode === 'osm' ? <>Hotel data © <a className="underline hover:text-ink-900" href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener noreferrer">OpenStreetMap contributors</a> (ODbL) and Wikidata (CC0) · Photos: Wikimedia Commons · Search by Nominatim</> : 'DEMO MODE: fictional sample hotels and illustrations.'}</span>
           <span>STAYSCOUT · portfolio project by <a className="underline hover:text-ink-900" href="https://ditalik54.github.io/">ditalik54</a></span>
         </div>
       </footer>
@@ -120,24 +129,24 @@ export default function App() {
 
 function ModeBadge({ health, demo, setDemo }) {
   if (!health) return <span className="h-8 w-28 rounded-full bg-white/10 animate-pulse" />;
-  const live = health.mode === 'live';
+  const label = demo ? 'DEMO MODE' : health.provider === 'google' ? 'LIVE · Google Places' : 'LIVE · OpenStreetMap';
   return (
-    <div className="flex items-center gap-2">
-      {live && <label className="hidden sm:flex items-center gap-2 text-[13px] text-white/75 cursor-pointer select-none">
+    <div className="flex items-center gap-3">
+      <label className="hidden sm:flex items-center gap-2 text-[13px] text-white/75 cursor-pointer select-none">
         <input type="checkbox" checked={demo} onChange={e => setDemo(e.target.checked)} className="accent-coral-500 size-4" />Show demo data
-      </label>}
-      <span data-testid="mode" className={cx('inline-flex items-center gap-2 h-8 px-3 rounded-full text-[12px] font-bold tracking-wide', live && !demo ? 'bg-emerald-400/15 text-emerald-300' : 'bg-amber-300/15 text-amber-200')}>
-        <i className={cx('size-2 rounded-full', live && !demo ? 'bg-emerald-400' : 'bg-amber-300')} />{live && !demo ? 'LIVE · Google Places' : 'DEMO MODE'}
+      </label>
+      <span data-testid="mode" className={cx('inline-flex items-center gap-2 h-8 px-3 rounded-full text-[12px] font-bold tracking-wide whitespace-nowrap', !demo ? 'bg-emerald-400/15 text-emerald-300' : 'bg-amber-300/15 text-amber-200')}>
+        <i className={cx('size-2 rounded-full', !demo ? 'bg-emerald-400' : 'bg-amber-300')} />{label}
       </span>
     </div>
   );
 }
 
-function DemoNotice({ keyConfigured, live }) {
+function DemoNotice() {
   return (
     <div className="mb-6 flex gap-3 rounded-2xl border border-amber-300/60 bg-amber-50 p-4 text-[14px] text-ink-700">
       <LuInfo className="size-5 text-amber-600 shrink-0 mt-0.5" />
-      <p>{live ? 'You are viewing demo data. Untick “Show demo data” to see real hotels from Google.' : keyConfigured ? 'Demo data is forced by STAYSCOUT_FORCE_DEMO on the server.' : <>These are <b>fictional sample hotels</b>. Add a Google API key on the server (GOOGLE_MAPS_API_KEY) to switch to LIVE MODE with real hotels, photos and ratings.</>}</p>
+      <p>You are viewing <b>fictional sample hotels</b> (DEMO MODE). Untick “Show demo data” to see real hotels.</p>
     </div>
   );
 }
@@ -147,7 +156,8 @@ function Stars({ value, size = 'size-4' }) {
 }
 
 function Rating({ h, big }) {
-  if (h.rating == null) return <span className="text-[13px] text-ink-500">No rating yet</span>;
+  if (h.rating == null && h.stars) return <span className="inline-flex items-center gap-1.5" aria-label={`${h.stars}-star hotel`}><Stars value={h.stars} size={big ? 'size-4' : 'size-3.5'} /><span className="text-[13px] text-ink-500">{h.stars}-star hotel</span></span>;
+  if (h.rating == null) return h.source === 'osm' ? (h.distanceKm != null ? <span className="text-[13px] text-ink-500 num">{h.distanceKm.toFixed(1)} km from centre</span> : null) : <span className="text-[13px] text-ink-500">No rating yet</span>;
   return (
     <span className="inline-flex items-center gap-1.5" aria-label={`Rated ${h.rating} out of 5 from ${h.reviewCount ?? 0} reviews`}>
       <span className={cx('inline-flex items-center gap-1 rounded-lg bg-ink-900 text-white font-bold num', big ? 'px-2.5 py-1 text-[15px]' : 'px-2 py-0.5 text-[13px]')}><LuStar className="size-3.5 fill-coral-400 text-coral-400" />{h.rating.toFixed(1)}</span>
@@ -225,10 +235,11 @@ function Details({ stub, onClose }) {
           {err ? <ErrorBox error={err} onRetry={load} compact /> : !h ? <div className="grid gap-3">{[1, 2, 3].map(k => <div key={k} className="h-5 rounded skeleton" style={{ width: `${90 - k * 15}%` }} />)}</div> : <>
             {h.summary && <p className="text-ink-700 leading-relaxed">{h.summary}</p>}
             <ul className="grid sm:grid-cols-2 gap-3 text-[14px]">
-              <li className="flex gap-3 rounded-xl bg-white border border-sand-200 p-3"><LuMapPin className="size-5 text-coral-500 shrink-0" /><span>{h.address}{h.mapsUrl && <a href={h.mapsUrl} target="_blank" rel="noopener noreferrer" className="flex items-center gap-1 mt-1 font-semibold text-sea-500 hover:underline">Open in Google Maps<LuExternalLink className="size-3.5" /></a>}</span></li>
+              <li className="flex gap-3 rounded-xl bg-white border border-sand-200 p-3"><LuMapPin className="size-5 text-coral-500 shrink-0" /><span>{h.address}{h.wikidataUrl && <a href={h.wikidataUrl} target="_blank" rel="noopener noreferrer" className="flex items-center gap-1 mt-1 font-semibold text-sea-500 hover:underline">View on Wikidata<LuExternalLink className="size-3.5" /></a>}{h.osmUrl && <a href={h.osmUrl} target="_blank" rel="noopener noreferrer" className="flex items-center gap-1 mt-1 font-semibold text-sea-500 hover:underline">View on OpenStreetMap<LuExternalLink className="size-3.5" /></a>}{h.mapsUrl && <a href={h.mapsUrl} target="_blank" rel="noopener noreferrer" className="flex items-center gap-1 mt-1 font-semibold text-sea-500 hover:underline">Open in Google Maps<LuExternalLink className="size-3.5" /></a>}</span></li>
               {h.phone && <li className="flex gap-3 rounded-xl bg-white border border-sand-200 p-3"><LuPhone className="size-5 text-coral-500 shrink-0" /><a href={`tel:${h.phone.replace(/\s/g, '')}`} className="hover:underline">{h.phone}</a></li>}
               {h.website && <li className="flex gap-3 rounded-xl bg-white border border-sand-200 p-3 min-w-0"><LuGlobe className="size-5 text-coral-500 shrink-0" /><a href={h.website} target="_blank" rel="noopener noreferrer" className="hover:underline truncate">{h.website.replace(/^https?:\/\/(www\.)?/, '').replace(/\/$/, '')}</a></li>}
             </ul>
+            {h.source === 'osm' && h.location?.lat != null && <iframe title={`Map of ${h.name}`} loading="lazy" className="w-full h-56 rounded-2xl border border-sand-200 bg-sand-100" src={`https://www.openstreetmap.org/export/embed.html?bbox=${h.location.lng - 0.006},${h.location.lat - 0.004},${h.location.lng + 0.006},${h.location.lat + 0.004}&layer=mapnik&marker=${h.location.lat},${h.location.lng}`} />}
             <section>
               <h3 className="font-bold text-lg mb-3">Guest reviews</h3>
               {h.reviews.length ? <ul className="grid gap-3">{h.reviews.map((r, k) => (
@@ -239,8 +250,8 @@ function Details({ stub, onClose }) {
                     {r.rating != null && <Stars value={r.rating} size="size-3.5" />}
                   </div>
                   {r.text && <p className="text-[14px] text-ink-700 mt-3 leading-relaxed line-clamp-5">{r.text}</p>}
-                </li>))}</ul> : <p className="text-ink-500 text-[14px]">{h.id.startsWith('demo-') ? 'Guest reviews from Google appear in LIVE MODE.' : 'No reviews available for this property.'}</p>}
-              {!h.id.startsWith('demo-') && h.reviews.length > 0 && <p className="text-[12px] text-ink-500 mt-3">Reviews from Google Maps.</p>}
+                </li>))}</ul> : <p className="text-ink-500 text-[14px]">{h.id.startsWith('demo-') ? 'Demo hotels have no reviews — real hotels are shown when demo data is off.' : h.source === 'osm' ? 'Open data sources do not include guest reviews. Ratings and reviews are available with the Google Places data source.' : 'No reviews available for this property.'}</p>}
+              {h.source !== 'osm' && !h.id.startsWith('demo-') && h.reviews.length > 0 && <p className="text-[12px] text-ink-500 mt-3">Reviews from Google Maps.</p>}
             </section>
           </>}
         </div>
@@ -264,6 +275,8 @@ function ErrorBox({ error, onRetry, compact }) {
 }
 
 function Skeletons() {
+  const [slow, setSlow] = useState(false);
+  useEffect(() => { const t = setTimeout(() => setSlow(true), 6000); return () => clearTimeout(t); }, []);
   return (
     <div aria-busy="true" aria-label="Loading hotels">
       <div className="h-7 w-56 rounded-lg skeleton mb-6" />
@@ -271,7 +284,7 @@ function Skeletons() {
         <li key={i} className="rounded-2xl bg-white border border-sand-200 overflow-hidden"><div className="aspect-[4/3] skeleton" /><div className="p-4 grid gap-2.5"><div className="h-5 w-3/4 rounded skeleton" /><div className="h-4 w-full rounded skeleton" /><div className="h-4 w-1/3 rounded skeleton" /></div></li>
       ))}</ul>
       <p className="sr-only">Loading…</p>
-      <div className="flex justify-center mt-6 text-ink-500 text-sm gap-2 items-center"><LuBedDouble className="size-4" />Searching hotels…</div>
+      <div className="flex justify-center mt-6 text-ink-500 text-sm gap-2 items-center text-center"><LuBedDouble className="size-4 shrink-0" />{slow ? 'Still searching — free public map servers can take up to 30 seconds for big cities. Results are cached afterwards.' : 'Searching hotels…'}</div>
     </div>
   );
 }
