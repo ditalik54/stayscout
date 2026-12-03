@@ -18,6 +18,8 @@ SERVERS = {  # port: extra env
     3111: {'GOOGLE_MAPS_API_KEY': 'test-key-wrong', 'PLACES_API_BASE_URL': MOCK},
     3112: {'GOOGLE_MAPS_API_KEY': 'test-key-disabled', 'PLACES_API_BASE_URL': MOCK},
     3113: {'GOOGLE_MAPS_API_KEY': 'test-key-valid', 'PLACES_API_BASE_URL': MOCK, 'STAYSCOUT_FORCE_DEMO': 'true'},
+    3120: {'RAPIDAPI_KEY': 'rapid-test', 'XOTELO_BASE_URL': 'http://localhost:3202/x/api', 'XOTELO_RAPIDAPI_BASE_URL': 'http://localhost:3202/rapid'},  # prices on
+    3121: {'RAPIDAPI_KEY': 'wrong', 'XOTELO_BASE_URL': 'http://localhost:3202/x/api', 'XOTELO_RAPIDAPI_BASE_URL': 'http://localhost:3202/rapid'},
 }
 procs, ok, bad = [], [], []
 def check(name, cond):
@@ -35,9 +37,10 @@ def get(port, path, follow=True):
 
 try:
     procs.append(subprocess.Popen(['node', 'tests/mock-google.mjs'], cwd=ROOT, stdout=subprocess.DEVNULL))
+    procs.append(subprocess.Popen(['node', 'tests/mock-xotelo.mjs'], cwd=ROOT, stdout=subprocess.DEVNULL))
     procs.append(subprocess.Popen(['python3', '-m', 'http.server', '3300', '--directory', os.path.join(ROOT, 'public')], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL))
     for port, env in SERVERS.items():
-        e = {k: v for k, v in os.environ.items() if k not in ('GOOGLE_MAPS_API_KEY', 'STAYSCOUT_FORCE_DEMO', 'PLACES_API_BASE_URL')}
+        e = {k: v for k, v in os.environ.items() if k not in ('GOOGLE_MAPS_API_KEY', 'STAYSCOUT_FORCE_DEMO', 'PLACES_API_BASE_URL', 'RAPIDAPI_KEY')}
         e.update(env, PORT=str(port))
         procs.append(subprocess.Popen(['node', 'server.mjs'], cwd=ROOT, env=e, stdout=subprocess.DEVNULL))
     time.sleep(1.5)
@@ -74,6 +77,30 @@ try:
     check('bad details id rejected', get(3110, '/api/hotels/details?id=%3Cscript%3E')[0] == 400)
     leaked = any('test-key' in get(3110, p)[2] for p in ['/', '/app.js', '/api/health', '/api/hotels/search?q=Warsaw'])
     check('API key never appears in pages, bundle or API responses', not leaked)
+
+    print('— Prices API —')
+    import datetime, urllib.parse
+    d1 = (datetime.date.today() + datetime.timedelta(days=7)).isoformat(); d2 = (datetime.date.today() + datetime.timedelta(days=9)).isoformat()
+    H = [{'id': 'osm-node-100', 'name': 'OSM Hotel 0', 'lat': 52.23, 'lng': 21.00}, {'id': 'osm-node-102', 'name': 'OSM Hotel 2', 'lat': 52.23, 'lng': 21.02}, {'id': 'osm-node-104', 'name': 'OSM Hotel 4', 'lat': 52.234, 'lng': 21.01}, {'id': 'osm-node-101', 'name': 'OSM Hotel 1', 'lat': 52.23, 'lng': 21.01}]
+    pq = lambda **k: '/api/prices?' + urllib.parse.urlencode({'hotels': json.dumps(H), 'city': 'Warsaw', 'chk_in': d1, 'chk_out': d2, 'adults': 2, 'currency': 'EUR', **k})
+    s_, hd, b_ = get(3120, pq()); r = json.loads(b_)
+    check('prices: matched hotel gets lowest offer first', s_ == 200 and r['results']['osm-node-100']['min'] == 192 and r['results']['osm-node-100']['source'] == 'Agoda.com' and r['results']['osm-node-100']['offers'][1]['rate'] == 299)
+    check('prices: name variants still match by location', r['results']['osm-node-102']['min'] == 85)
+    check('prices: matched but no rates → min null', r['results']['osm-node-104']['min'] is None)
+    check('prices: different hotel nearby is NOT matched', r['results']['osm-node-101'] is None)
+    check('prices: nights counted', r['nights'] == 2)
+    check('prices: guests passed through', json.loads(get(3120, pq(adults=4))[2])['results']['osm-node-100']['min'] == 212)
+    req = urllib.request.Request('http://localhost:3120' + pq(), headers={'Origin': 'https://ditalik54.github.io'}); rr = urllib.request.urlopen(req)
+    check('prices: CORS allowed for ditalik54.github.io', rr.headers['Access-Control-Allow-Origin'] == 'https://ditalik54.github.io')
+    req = urllib.request.Request('http://localhost:3120' + pq(), headers={'Origin': 'https://evil.example'}); rr = urllib.request.urlopen(req)
+    check('prices: other sites get no CORS access', rr.headers['Access-Control-Allow-Origin'] is None)
+    check('prices: unknown city → all null, cityFound false', json.loads(get(3120, pq(city='Atlantis'))[2])['cityFound'] is False)
+    check('prices: past dates rejected', get(3120, pq(chk_in='2020-01-01', chk_out='2020-01-02'))[0] == 400)
+    check('prices: check-out before check-in rejected', get(3120, pq(chk_in=d2, chk_out=d1))[0] == 400)
+    check('prices: more than 12 hotels rejected', get(3120, pq(hotels=json.dumps(H * 4)))[0] == 400)
+    s_, _, b_ = get(3100, pq()); check('prices: no key → 503 PRICES_NOT_CONFIGURED', s_ == 503 and json.loads(b_)['error']['code'] == 'PRICES_NOT_CONFIGURED')
+    s_, _, b_ = get(3121, pq()); check('prices: wrong RapidAPI key → clear error', s_ == 502 and json.loads(b_)['error']['code'] == 'PRICES_AUTH')
+    check('prices: RapidAPI key never in responses', 'rapid-test' not in get(3120, pq())[2] and 'rapid-test' not in get(3120, '/app.js')[2])
 
     print('— UI —')
     with sync_playwright() as p:
@@ -231,9 +258,35 @@ try:
         check('no location permission → no prompt on load, default chips', 'Big cities near you' not in np_.inner_text('header') and np_.locator('header button:has-text("Paris")').count() == 1)
         np_.click('button:has-text("Near me")'); np_.wait_for_selector('header [role=alert]', timeout=15000)
         check('location denied → clear message', 'Location' in np_.inner_text('header [role=alert]') or 'location' in np_.inner_text('header [role=alert]'))
+        # live prices in the UI (server with prices on)
+        pp = b.new_page(viewport={'width': 1280, 'height': 900}); pp.on('pageerror', lambda x: errs.append(str(x))); osm_routes(pp)
+        pp.goto('http://localhost:3120/?q=Warsaw'); pp.wait_for_selector('[data-testid=price]', timeout=20000); pp.wait_for_timeout(500)
+        t = pp.inner_text('main')
+        check('UI: price on cards (“from €192 /night”, Agoda.com)', '€192' in t and 'Agoda.com' in t and '/night' in t)
+        check('UI: dates, guests and currency controls', pp.locator('input[aria-label=Check-in]').count() == 1 and pp.locator('select[aria-label=Guests]').input_value() == '2')
+        pp.select_option('select[aria-label="Sort by"], main select >> nth=-1', 'price') if False else pp.locator('main select').last.select_option('price'); pp.wait_for_timeout(300)
+        check('UI: sort by lowest price', '€85' in pp.locator('article').first.inner_text())
+        pp.locator('select[aria-label=Currency]').select_option('USD'); pp.wait_for_selector('article:has-text("$192")', timeout=15000)
+        check('UI: currency switch refetches prices', True)
+        pp.locator('select[aria-label=Guests]').select_option('4'); pp.wait_for_selector('article:has-text("$212")', timeout=15000)
+        check('UI: guests change refetches prices', True)
+        pp.locator('article:has-text("$212") button:has-text("View details")').first.click(); pp.wait_for_selector('[role=dialog] h3:has-text("Prices")')
+        t = pp.inner_text('[role=dialog]')
+        check('details: all offers listed with dates and note', 'Official Hotel' in t and 'lowest' in t.lower() and '4 adults' in t and 'Taxes and fees may be extra' in t)
+        pp.keyboard.press('Escape')
+        pp.locator('select[aria-label=Currency]').select_option('EUR'); pp.locator('select[aria-label=Guests]').select_option('2')
+        n0 = pp.locator('input[aria-label=Check-out]').input_value()
+        check('stay remembered after reload', (pp.reload() or True) and pp.wait_for_selector('[data-testid=price]', timeout=20000) and pp.locator('input[aria-label=Check-out]').input_value() == n0)
+        np2 = b.new_page(); osm_routes(np2); np2.goto('http://localhost:3100/?q=Warsaw'); np2.wait_for_selector('article'); np2.wait_for_selector('main [role=status]', timeout=15000)
+        check('no prices configured → honest note, no fake prices', 'not switched on' in np2.inner_text('main') and np2.locator('[data-testid=price]').count() == 0)
         # static hosting (GitHub Pages): no /api at all
         st = b.new_page(viewport={'width': 390, 'height': 844}); osm_routes(st); st.on('pageerror', lambda x: errs.append(str(x)))
-        st.goto('http://localhost:3300/?q=Warsaw'); st.wait_for_selector('article'); st.wait_for_timeout(500)
+        remote = []
+        def vercel(route):
+            remote.append(route.request.url); route.fulfill(response=route.fetch(url=route.request.url.replace('https://stayscout-ditalik54.vercel.app', 'http://localhost:3120')))
+        st.route('https://stayscout-ditalik54.vercel.app/**', vercel)
+        st.goto('http://localhost:3300/?q=Warsaw'); st.wait_for_selector('article'); st.wait_for_selector('[data-testid=price]', timeout=20000); st.wait_for_timeout(500)
+        check('GitHub Pages copy gets prices from the Vercel server (CORS ok)', len(remote) > 0 and '€192' in st.inner_text('main'))
         check('static hosting without server → OpenStreetMap live', 'OpenStreetMap' in st.inner_text('[data-testid=mode]'))
         check('mobile: no horizontal scroll', st.evaluate('document.documentElement.scrollWidth') <= 390)
         st.screenshot(path='/tmp/ss_mobile.png')
