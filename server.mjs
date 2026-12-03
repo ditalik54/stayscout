@@ -17,8 +17,8 @@ for (const f of ['.env.local', '.env']) {
   }
 }
 
-const { health, search, details, photo } = await import('./lib/handlers.js');
-const routes = { '/api/health': () => health(), '/api/hotels/search': search, '/api/hotels/details': details, '/api/photo': photo };
+const { health, search, details, photo, prices, pricesHealth } = await import('./lib/handlers.js');
+const routes = { '/api/health': () => health(), '/api/hotels/search': search, '/api/hotels/details': details, '/api/photo': photo, '/api/prices': prices, '/api/prices-status': (q, ip, origin) => pricesHealth(origin) };
 const TYPES = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript', '.css': 'text/css', '.svg': 'image/svg+xml', '.png': 'image/png', '.ico': 'image/x-icon', '.json': 'application/json' };
 const PORT = Number(process.env.PORT) || 3000;
 
@@ -26,7 +26,7 @@ http.createServer(async (req, res) => {
   const url = new URL(req.url, 'http://localhost');
   const route = routes[url.pathname];
   if (route) {
-    const out = await route(Object.fromEntries(url.searchParams), req.socket.remoteAddress || 'local');
+    const out = await route(Object.fromEntries(url.searchParams), req.socket.remoteAddress || 'local', req.headers.origin);
     res.writeHead(out.status, out.headers);
     res.end(out.body === null ? undefined : JSON.stringify(out.body));
     console.log(`${req.method} ${url.pathname}${url.search ? url.search.replace(/key=[^&]+/, 'key=***') : ''} → ${out.status}`);

@@ -39,6 +39,7 @@ Browser (public/)  ──►  /api/hotels/search    ──►  places:searchText
 - **City suggestions while typing** — a dropdown of cities whose names start with the typed letters (Photon, OpenStreetMap data). Debounced, stale requests cancelled, full keyboard support (↑ ↓ Enter Esc).
 - **Near me** — browser geolocation finds hotels around you; the quick-pick chips switch to the biggest cities near you (Wikidata). The page never asks for location on load: it only uses it automatically if you allowed it before.
 - **Book** — opens the hotel's own website in a new tab; when no website is known, a search for booking options. No booking or payment happens inside the app.
+- **Live prices** — pick dates, guests and currency; cards show the lowest nightly rate and the details list every offer (Agoda, Booking.com, the hotel's own site…). Rates come from Tripadvisor's booking partners via [Xotelo](https://xotelo.com). Xotelo blocks browser calls from other sites, so prices go through `api/prices` (a Vercel function). Hotels are matched by coordinates and name; a hotel without a confident match simply shows no price — never a guessed one.
 - **Saved** — heart any hotel to keep it in the *Saved* tab (stored in this browser only, survives reloads, `#saved` link).
 
 ## Project structure
@@ -100,6 +101,12 @@ and that the key never appears in pages, the JS bundle or API responses — plus
 busy-service errors, demo switching and static hosting without a server.
 These tests prove the integration code; the real Google API is verified separately with `npm run check`
 or on the deployed app with a real key.
+
+## Prices setup (free)
+
+1. RapidAPI → [Xotelo](https://rapidapi.com/anastue-pGK7lGUO-Wo/api/xotelo-hotel-prices/pricing) → **Basic** plan ($0, 1,000 requests/month, hard limit — it cannot charge you). Only the city lookup uses it, once per city (cached).
+2. Vercel → import this repo → *Settings → Environment Variables*: `RAPIDAPI_KEY` = your RapidAPI key. Optional `ALLOWED_ORIGINS` (default `https://ditalik54.github.io`).
+3. Check: `https://<your-app>.vercel.app/api/prices-status` → `{"prices":"ready"}`.
 
 ## Security
 
