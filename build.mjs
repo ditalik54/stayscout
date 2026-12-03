@@ -38,6 +38,8 @@ const c = await compile(input, {
   },
 });
 fs.writeFileSync(`${out}/app.css`, c.build([...cand]));
-fs.copyFileSync('src/index.html', `${out}/index.html`);
+// cache-busting: bump asset URLs on every build so browsers never run a stale app.js
+const v = Date.now().toString(36);
+fs.writeFileSync(`${out}/index.html`, fs.readFileSync('src/index.html', 'utf8').replace('href="app.css"', `href="app.css?v=${v}"`).replace('src="app.js"', `src="app.js?v=${v}"`));
 const kb = f => (fs.statSync(`${out}/${f}`).size / 1024).toFixed(0) + ' KB';
 console.log('built', kb('app.js'), kb('app.css'));

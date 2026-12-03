@@ -1,7 +1,18 @@
 # STAYSCOUT — hotel search with Google Places API (New)
 
-Search hotels in any city and see real photos, names, addresses, ratings and reviews from Google.
-Portfolio project by [ditalik54](https://ditalik54.github.io/).
+Search hotels in any city: real names, addresses, star classes, photos and a map.
+Portfolio project by [ditalik54](https://ditalik54.github.io/). **Live demo:** https://ditalik54.github.io/stayscout/
+
+## Data sources (chosen automatically)
+
+| Source | When | What you get | Cost |
+|---|---|---|---|
+| **OpenStreetMap** (Nominatim + Overpass) + Wikimedia Commons photos via Wikidata | default, works on static hosting (GitHub Pages) | real hotels, addresses, official star class, website, phone, map, photos where available | free, no key |
+| **Google Places API (New)** | when `server.mjs` / Vercel runs with `GOOGLE_MAPS_API_KEY` | photos, Google ratings, review counts and reviews | needs a Google Cloud billing account |
+| **Demo** | “Show demo data” switch | fictional sample hotels, clearly labelled | — |
+
+OpenStreetMap usage policies are respected: Nominatim is called at most once per second and results are cached for 24 h
+in the browser; one Overpass query per city search, also cached; © OpenStreetMap contributors (ODbL) is shown on every page.
 
 ![STAYSCOUT](preview.png)
 
@@ -74,10 +85,12 @@ Import the repository in Vercel, add the environment variable `GOOGLE_MAPS_API_K
 python tests/test_stayscout.py
 ```
 
-43 checks run the real server code against `tests/mock-google.mjs`, a local stand-in that follows the
+52 checks run the real server code against `tests/mock-google.mjs`, a local stand-in that follows the
 documented request/response formats: search in Warsaw, Paris and Rome, photos, ratings, addresses,
 details, pagination, empty results, invalid key, disabled API, DEMO/LIVE switching, mobile layout,
-and that the key never appears in pages, the JS bundle or API responses.
+and that the key never appears in pages, the JS bundle or API responses — plus the OpenStreetMap source
+(mocked Nominatim/Overpass/Wikidata responses): results, photos, star classes, paging, map, unknown places,
+busy-service errors, demo switching and static hosting without a server.
 These tests prove the integration code; the real Google API is verified separately with `npm run check`
 or on the deployed app with a real key.
 
