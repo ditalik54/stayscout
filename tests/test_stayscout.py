@@ -134,7 +134,7 @@ try:
             def sparql(route):
                 if 'Q515' in route.request.url:  # nearby big cities
                     rows = [{"city": {"value": f"http://www.wikidata.org/entity/Q{i}"}, "cityLabel": {"value": n}, "p": {"value": str(pop)}, "c": {"value": f"Point({lng} {lat})"}}
-                            for i, (n, pop, lat, lng) in enumerate([('Warsaw', 1860000, 52.23, 21.01), ('Łódź', 660000, 51.76, 19.46), ('Lublin', 330000, 51.25, 22.57), ('Białystok', 290000, 53.13, 23.16)])]
+                            for i, (n, pop, lat, lng) in enumerate([('Katowice urban area', 2700000, 50.26, 19.02), ('Warsaw', 1860000, 52.23, 21.01), ('Łódź', 660000, 51.76, 19.46), ('Lublin', 330000, 51.25, 22.57), ('Białystok', 290000, 53.13, 23.16)])]
                     return route.fulfill(status=200, content_type='application/sparql-results+json', body=json.dumps({"results": {"bindings": rows}}))
                 if fail: return route.fulfill(status=fail, body='busy')
                 rows = [{"item": {"value": f"http://www.wikidata.org/entity/Q{q}"}, "itemLabel": {"value": n}, "c": {"value": f"Point(21.0{q % 10} 52.23)"},
@@ -223,7 +223,7 @@ try:
         gp.goto('http://localhost:3100/'); gp.wait_for_selector('h2:has-text("Hotels in Warsaw")'); gp.wait_for_selector('text=Big cities near you')
         chips = gp.locator('header button:has-text("Łódź"), header button:has-text("Lublin")').count()
         check('location allowed → hotels near the user without a click', gp.input_value('input[aria-label=Destination]') == 'Warsaw')
-        check('chips show big cities near the user', chips == 2 and gp.locator('header button:has-text("Paris")').count() == 0)
+        check('chips show big cities near the user (no agglomerations)', chips == 2 and 'urban area' not in gp.inner_text('header') and gp.locator('header button:has-text("Paris")').count() == 0)
         gp.click('header button:has-text("Łódź")'); gp.wait_for_selector('h2:has-text("Hotels in Łódź")')
         check('nearby chip searches that city', True)
         nctx = b.new_context(viewport={'width': 1280, 'height': 900}); np_ = nctx.new_page(); osm_routes(np_)
