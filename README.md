@@ -34,6 +34,13 @@ Browser (public/)  ──►  /api/hotels/search    ──►  places:searchText
 - Errors from Google (invalid key, API not enabled, billing, quota, timeouts) are turned into clear messages.
 - Loading skeletons, empty results, “Show more” pagination, photo gallery with author attributions.
 
+## Features
+
+- **City suggestions while typing** — a dropdown of cities whose names start with the typed letters (Photon, OpenStreetMap data). Debounced, stale requests cancelled, full keyboard support (↑ ↓ Enter Esc).
+- **Near me** — browser geolocation finds hotels around you; the quick-pick chips switch to the biggest cities near you (Wikidata). The page never asks for location on load: it only uses it automatically if you allowed it before.
+- **Book** — opens the hotel's own website in a new tab; when no website is known, a search for booking options. No booking or payment happens inside the app.
+- **Saved** — heart any hotel to keep it in the *Saved* tab (stored in this browser only, survives reloads, `#saved` link).
+
 ## Project structure
 
 ```
