@@ -1,0 +1,13 @@
+# Secrets - never commit real keys
+.env
+.env.local
+.env.*.local
+.env.development
+.env.production
+!.env.local.example
+
+# Dependencies and caches
+node_modules/
+.vercel/
+*.log
+.DS_Store
